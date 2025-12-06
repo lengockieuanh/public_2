@@ -5,13 +5,13 @@ import time
 from sympy import symbols, solve, isprime
 from Crypto.Util.number import getPrime, long_to_bytes
 import sys
+import os
 
 # Increase recursion depth just in case
 sys.setrecursionlimit(2000)
 
-def get_params():
-    # Generate 256-bit prime
-    # We want a prime where p = 3 mod 4 to make sqrt easy
+def get_random_params():
+    # Fallback if params.json not found
     while True:
         p = getPrime(256)
         if p % 4 == 3:
@@ -23,53 +23,30 @@ def get_params():
             b = int(getPrime(32))
             c = int(getPrime(32))
 
-            # Solve for d in: c d^2 + a^2 d + (a b^2 + b c^2) = 0
-            # Quadratic A d^2 + B d + C = 0
             A = c
             B = pow(a, 2, p)
             C = (a * pow(b, 2, p) + b * pow(c, 2, p)) % p
 
-            # Discriminant Delta = B^2 - 4AC
             Delta = (pow(B, 2, p) - 4 * A * C) % p
 
-            # Check if Delta is a quadratic residue
             if pow(Delta, (p-1)//2, p) == 1:
-                # Sqrt
                 sqrt_Delta = pow(Delta, (p+1)//4, p)
-
-                # Solutions
-                # d = (-B +/- sqrt_Delta) * (2A)^-1
                 try:
                     inv_2A = pow(2 * A, -1, p)
                 except ValueError:
                     continue
-
                 d = ((-B + sqrt_Delta) * inv_2A) % p
-
-                # Check
-                G = [a, b, c, d]
-                lhs = (a * pow(b, 2, p) + b * pow(c, 2, p) + c * pow(d, 2, p) + d * pow(a, 2, p)) % p
-                if lhs == 0:
-                    return G
+                return [a, b, c, d]
 
     G = find_valid_point()
     O = find_valid_point()
-
     return p, G, O
 
-def interact():
+def interact(p, G, O):
     host = "challenge.cnsc.com.vn"
     port = 31776
 
     try:
-        # Note: The prompt implies the server might provide parameters, but experimental
-        # verification (via `nc`) shows the server prompts "p = ", "G = ", "O = ".
-        # Thus we implement the client-side generation and sending of parameters.
-        # This allows for a potential "Weak Curve Attack" where we choose parameters
-        # to facilitate solving the DLP.
-
-        p, G, O = get_params()
-
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         s.settimeout(10)
         s.connect((host, port))
@@ -77,9 +54,8 @@ def interact():
         # Read p =
         data = s.recv(1024).decode()
         if "p =" not in data:
-            print(f"Error reading prompt, got: {data}")
-            s.close()
-            return None
+            # Maybe server just waits for input?
+            pass
 
         # Send p
         s.sendall(f"{p}\n".encode())
@@ -121,14 +97,25 @@ def interact():
 
 if __name__ == "__main__":
     results = []
-    # Collecting multiple samples increases the probability of finding a curve with smooth order
-    # capable of being solved via Pohlig-Hellman.
-    # Users should ideally run this until enough relations are found.
-    count = 20
-    print(f"Collecting {count} samples...")
-    for i in range(count):
-        print(f"Iteration {i+1}/{count}")
-        res = interact()
+
+    # Try to load pre-generated parameters (e.g. from Sage script)
+    params_list = []
+    if os.path.exists("params.json"):
+        print("Loading parameters from params.json...")
+        with open("params.json", "r") as f:
+            params_list = json.load(f)
+    else:
+        print("params.json not found. Generating random parameters (less likely to be weak)...")
+        # Generate 10 random sets
+        for _ in range(10):
+            p, G, O = get_random_params()
+            params_list.append({"p": p, "G": G, "O": O})
+
+    print(f"Processing {len(params_list)} parameter sets...")
+
+    for i, entry in enumerate(params_list):
+        print(f"Iteration {i+1}/{len(params_list)}")
+        res = interact(entry["p"], entry["G"], entry["O"])
         if res:
             results.append(res)
         time.sleep(1)
